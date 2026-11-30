@@ -60,5 +60,8 @@ $DOCKER compose exec -T lb nginx -s reload
 log "Running smoke tests"
 ./scripts/smoke-test.sh
 
+log "Checking the security design"
+./scripts/security-check.sh
+
 log "Topology"
 ./scripts/topology.sh

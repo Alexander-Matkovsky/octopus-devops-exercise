@@ -27,7 +27,8 @@ state to a tested, healthy stack takes about 30 seconds once images are cached.
 2. creates `.env` from `.env.example` with **random passwords** (`chmod 600`, never committed)
 3. builds the app image and starts MongoDB, 2 app replicas and nginx
 4. waits until **every health check passes** (`docker compose up --wait`)
-5. runs the acceptance tests (`scripts/smoke-test.sh`)
+5. runs the acceptance tests (`scripts/smoke-test.sh`) and the security checks
+   (`scripts/security-check.sh`)
 6. prints the live topology and writes a diagram of it (`scripts/topology.sh`)
 
 ## The exercise's tests, and where each is covered
@@ -42,7 +43,7 @@ state to a tested, healthy stack takes about 30 seconds once images are cached.
 | Bonus: CI/CD with a cloud provider | GitHub Actions: lint → provision + test → push image to GHCR → Terraform deploy to AWS → test the live URL | [CI/CD](#cicd) |
 | Bonus: README | this page | |
 | Bonus: load balancer | nginx round-robin over the app replicas, with failover | [Load balancing](#load-balancing-and-failover) |
-| Bonus: own ideas | hardening + supply-chain pull request | see the open pull request |
+| Bonus: own ideas | container hardening verified by `scripts/security-check.sh`, supply-chain pinning, Dependabot | the pull request into `main` |
 
 ## Architecture
 
@@ -109,6 +110,15 @@ Endpoints: `/` (HTML), `/api/apples` (`{"name":"apples","qty":5,"servedBy":"<con
   lockfile, production dependencies only, runs as the `node` user, has its own `HEALTHCHECK`.
 - **Same script everywhere.** The laptop, the CI runner and the AWS VM all run
   `scripts/provision.sh`, so what CI tests is what gets deployed.
+- **Hardened containers, and tested.** The app and nginx run with a read-only root filesystem
+  (writable `tmpfs` only where needed), all Linux capabilities dropped (nginx keeps only the four
+  it needs to bind port 80 and switch to its worker user), `no-new-privileges`, and CPU/memory
+  limits on every container. `scripts/security-check.sh` verifies all of this, plus "no published
+  port except the load balancer" and "the app uses the least-privilege DB user", against the
+  running containers on every provision and every CI run.
+- **Supply chain.** GitHub Actions are pinned to full commit SHAs (a moved tag can't inject
+  code), Dependabot proposes weekly updates for npm, Docker images, Actions and Terraform, and CI
+  runs `hadolint` on the Dockerfile and `npm audit` on the dependencies.
 
 ### Load balancing and failover
 
@@ -127,8 +137,8 @@ client got a 502), so I kept the version that fails over cleanly.
 ```mermaid
 flowchart LR
     push["push / pull request"] --> lint
-    lint["<b>lint</b><br/>ShellCheck<br/>compose config<br/>terraform fmt + validate"] --> test
-    test["<b>test</b><br/>provision from scratch on a clean Ubuntu runner<br/>destroy + provision again<br/>acceptance tests<br/>live topology in the job summary"] --> publish
+    lint["<b>lint</b><br/>ShellCheck, hadolint<br/>npm audit<br/>compose config<br/>terraform fmt + validate"] --> test
+    test["<b>test</b><br/>provision from scratch on a clean Ubuntu runner<br/>destroy + provision again<br/>acceptance + security tests<br/>live topology in the job summary"] --> publish
     publish["<b>publish</b> (main only)<br/>build + push image to GHCR<br/>tag: commit SHA"] --> deploy
     deploy["<b>deploy-aws</b> (when AWS is configured)<br/>terraform apply<br/>VM runs provision.sh with that image<br/>acceptance tests against the public URL"]
 ```
@@ -177,6 +187,7 @@ terraform output url
 |---|---|
 | `./scripts/provision.sh` | build, start, wait for health, test, show topology (safe to re-run) |
 | `./scripts/smoke-test.sh` | acceptance tests; `BASE_URL=http://<ip> ./scripts/smoke-test.sh` tests any deployment |
+| `./scripts/security-check.sh` | verifies the hardening and isolation on the running containers |
 | `./scripts/topology.sh` | live containers, networks and IPs + `docs/topology.live.md` / `.html` diagrams |
 | `./scripts/scale.sh 4` | run 4 app replicas and reload the load balancer |
 | `./scripts/destroy.sh` | remove containers, networks and the data volume |
@@ -207,7 +218,7 @@ app/                  Node.js app: server.js, package.json + lockfile, Dockerfil
 db/init/01-seed.js    creates the app user and inserts the 4 fruits (first start only)
 lb/nginx.conf         load balancer: round robin, failover, health endpoint
 docker-compose.yml    the whole architecture: 3 services, 2 networks, 1 volume
-scripts/              provision, smoke-test, topology, scale, destroy
+scripts/              provision, smoke-test, security-check, topology, scale, destroy
 infra/aws/            Terraform: EC2 + security group + SSM role, cloud-init bootstrap
 .github/workflows/    ci.yml (lint → test → publish → deploy), aws-destroy.yml
 ```
