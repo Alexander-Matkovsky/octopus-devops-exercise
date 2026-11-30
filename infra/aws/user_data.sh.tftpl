@@ -1,0 +1,20 @@
+#!/bin/bash
+# Runs once at first boot (cloud-init). Log: /var/log/apples-provision.log
+set -euo pipefail
+exec > >(tee -a /var/log/apples-provision.log) 2>&1
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y
+apt-get install -y git curl
+
+git clone "${repo_url}" /opt/apples
+cd /opt/apples
+git checkout "${git_ref}"
+
+export HTTP_PORT=80
+%{ if app_image != "" ~}
+export APP_IMAGE="${app_image}"
+%{ endif ~}
+
+./scripts/provision.sh
+echo "apples provisioned at $(date -u)"
